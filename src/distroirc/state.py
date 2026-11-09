@@ -1,8 +1,12 @@
+import logging
 from typing import TYPE_CHECKING
 from collections import defaultdict
+from .protocol import Message
 
 if TYPE_CHECKING:
     from .client import Client
+
+log = logging.getLogger(__name__)
 
 
 def normalize(name: str) -> str:
@@ -21,6 +25,16 @@ class User:
 
     def build_prefix_string(self) -> str:
         return f"{self.nick}!{self.username}@{self.host}"
+
+    async def deliver(self, msg: Message) -> None:
+        if self.client is None:
+            return
+        try:
+            await self.client.send(msg)
+        except ConnectionResetError, BrokenPipeError:
+            log.warning(
+                "Connection Reset or Broken Pipe Error from user: %s", self.nick
+            )
 
 
 class State:
