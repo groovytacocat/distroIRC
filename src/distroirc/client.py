@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from importlib.metadata import version
+from dataclasses import dataclass
 from .protocol import Message
 from .config import Config
 from .state import State, User
@@ -9,9 +11,20 @@ from .state import State, User
 log = logging.getLogger(__name__)
 
 
+@dataclass
+class Pending:
+    nick: str | None = None
+    username: str | None = None
+    real_name: str | None = None
+
+    def complete(self) -> bool:
+        return self.nick is not None and self.username is not None
+
+
 class Client:
     PRE_REGISTRATION = {"NICK", "USER", "PING", "PONG", "QUIT"}
     NICK_PATTERN = r"[a-zA-Z]\w{2,9}"
+    CHAN_PATTERN = r"#\w{1,49}"
 
     def __init__(
         self,
@@ -27,11 +40,11 @@ class Client:
         self.config = config
         self.state = state
         self.date_str = date_str
-        self.nick: str | None = None
-        self.username: str | None = None
-        self.real_name: str | None = None
-        self.registered: bool = False
-        self.handlers = {
+        self.user: User | None = None
+        self.pending: Pending | None = Pending()
+        self.quit: bool = False
+        self.quit_reason: str | None = "Connection closed"
+        self.handlers: dict[str, Callable] = {
             "NICK": self.handle_nick,
             "USER": self.handle_user,
             "PING": self.handle_ping,
@@ -43,33 +56,55 @@ class Client:
             "NAMES": self.handle_names,
         }
 
+    @property
+    def registered(self) -> bool:
+        return self.user is not None
+
     async def send(self, msg: Message) -> None:
         data = (msg.format() + "\r\n").encode("utf-8")
         self.writer.write(data)
         await self.writer.drain()
 
     async def send_numeric(self, code: str, *misc: str) -> None:
-        rcvr_nick = self.nick if self.nick is not None else "*"
+        rcvr_nick = (
+            self.user.nick
+            if self.registered
+            else self.pending.nick if self.pending.nick is not None else "*"
+        )
         params = [rcvr_nick] + list(misc)
         reply = Message(self.config.server_name, code, params)
         await self.send(reply)
 
+    async def send_members(self, channel_name: str) -> None:
+        members = self.state.members(channel_name)
+        if members:
+            await self.send_numeric(
+                "353", "=", channel_name, " ".join([m.nick for m in members])
+            )
+        await self.send_numeric("366", channel_name, "End of /NAMES list")
+
     async def _check_finished(self) -> None:
         if self.registered:
             return
-        if any(field is None for field in (self.nick, self.username)):
+        if not self.pending.complete():
             return
-        if self.state.nick_taken(self.nick):
-            await self.send_numeric("433", "Nick in use")
-            self.nick = None
+        if self.state.nick_taken(self.pending.nick):
+            await self.send_numeric("433", self.pending.nick, "Nick in use")
+            self.pending.nick = None
             return
 
-        user = User(self.nick, self.username, self.addr[0], self, self.real_name)
-        self.state.add_user(user)
-        self.registered = True
+        self.user = User(
+            self.pending.nick,
+            self.pending.username,
+            self.addr[0],
+            self,
+            self.pending.real_name,
+        )
+        self.state.add_user(self.user)
+        self.pending = None
 
         await self.send_numeric(
-            "001", "Welcome to groovy-net", user.build_prefix_string()
+            "001", f"Welcome to groovy-net {self.user.build_prefix_string()}"
         )
         await self.send_numeric("002", f"Your host is {self.config.server_name}")
         await self.send_numeric("003", f"Server created {self.date_str}")
@@ -90,51 +125,144 @@ class Client:
             await self.send_numeric("432", msg.params[0], "Nick invalid")
             return
 
-        nick = msg.params[0]
-        if self.state.nick_taken(nick):
-            await self.send_numeric("433", "Nick in use")
+        holder = self.state.find_user(msg.params[0])
+        if holder is not None and holder is not self.user:
+            await self.send_numeric("433", msg.params[0], "Nick in use by another user")
             return
 
         if not self.registered:
-            self.nick = nick
+            self.pending.nick = msg.params[0]
+            await self._check_finished()
+        else:
+            if msg.params[0] == self.user.nick:
+                return
 
-        await self._check_finished()
+            old_prefix = self.user.build_prefix_string()
+            self.state.nick_change(self.user, msg.params[0])
+            members = self.state.shared_members(self.user).union({self.user})
+            reply = Message(old_prefix, "NICK", [msg.params[0]])
+
+            for member in members:
+                await member.deliver(reply)
 
     async def handle_user(self, msg: Message) -> None:
-        if len(msg.params) < 4:
-            nick = "*" if not self.nick else self.nick
-            await self.send_numeric("461", nick, msg.command, "Not enough parameters")
-            return
-
         if self.registered:
             await self.send_numeric("462", "You are already registered")
             return
 
-        self.username = msg.params[0]
-        self.real_name = msg.params[3]
+        if len(msg.params) < 4:
+            await self.send_numeric("461", msg.command, "Not enough parameters")
+            return
+
+        self.pending.username = msg.params[0]
+        self.pending.real_name = msg.params[3]
 
         await self._check_finished()
 
     async def handle_ping(self, msg: Message) -> None:
-        pass
+        if not msg.params:
+            await self.send_numeric("409", "No origin specified")
+            return
+
+        reply = Message(
+            self.config.server_name, "PONG", [self.config.server_name, msg.params[0]]
+        )
+        await self.send(reply)
 
     async def handle_pong(self, msg: Message) -> None:
         pass
 
     async def handle_join(self, msg: Message) -> None:
-        pass
+        if not msg.params:
+            await self.send_numeric("461", msg.command, "Not enough parameters")
+            return
+
+        match = re.fullmatch(self.CHAN_PATTERN, msg.params[0], re.ASCII)
+        if match is None:
+            await self.send_numeric("403", msg.params[0], "No such channel")
+            return
+
+        members = self.state.join(self.user, msg.params[0])
+        if not members:
+            return
+
+        reply = Message(self.user.build_prefix_string(), "JOIN", [msg.params[0]])
+
+        for member in members:
+            await member.deliver(reply)
+
+        await self.send_members(msg.params[0])
 
     async def handle_part(self, msg: Message) -> None:
-        pass
+        if not msg.params:
+            await self.send_numeric("461", msg.command, "Not enough parameters")
+            return
+
+        if not self.state.channel_exists(msg.params[0]):
+            await self.send_numeric("403", msg.params[0], "No such channel")
+            return
+
+        if not self.state.user_in_channel(self.user, msg.params[0]):
+            await self.send_numeric("442", msg.params[0], "You're not on that channel")
+            return
+
+        reply = Message(
+            self.user.build_prefix_string(), "PART", [msg.params[0], *msg.params[1:2]]
+        )
+        members = self.state.part_channel(self.user, msg.params[0])
+
+        for member in members:
+            await member.deliver(reply)
 
     async def handle_priv(self, msg: Message) -> None:
-        pass
+        if not msg.params:
+            await self.send_numeric("411", "No recipient given (PRIVMSG)")
+            return
+
+        if len(msg.params) < 2 or msg.params[1] == "":
+            await self.send_numeric("412", "No text to send")
+            return
+
+        recipient = msg.params[0]
+        reply = Message(
+            self.user.build_prefix_string(), "PRIVMSG", [recipient, msg.params[1]]
+        )
+
+        if recipient.startswith("#"):
+            if not self.state.channel_exists(recipient):
+                await self.send_numeric("403", recipient, "No such channel")
+                return
+            if not self.state.user_in_channel(self.user, recipient):
+                await self.send_numeric("404", recipient, "Cannot send to channel")
+                return
+
+            members = self.state.members(recipient)
+
+            for member in members - {self.user}:
+                await member.deliver(reply)
+        else:
+            rcving_user = self.state.find_user(recipient)
+            if rcving_user is None:
+                await self.send_numeric("401", recipient, "No such nick")
+                return
+            await rcving_user.deliver(reply)
 
     async def handle_quit(self, msg: Message) -> None:
-        pass
+        self.quit = True
+        self.quit_reason = f"Quit: {msg.params[0]}" if msg.params else "Client Quit"
 
     async def handle_names(self, msg: Message) -> None:
-        pass
+        if not msg.params:
+            await self.send_numeric("461", msg.command, "Not enough parameters")
+            return
+
+        match = re.fullmatch(self.CHAN_PATTERN, msg.params[0], re.ASCII)
+
+        if match is None:
+            await self.send_numeric("403", msg.params[0], "No such channel")
+            return
+
+        await self.send_members(msg.params[0])
 
     async def run(self) -> None:
         log.info("connection from %s", self.addr)
@@ -163,10 +291,21 @@ class Client:
 
                 await handler(msg)
 
-        except (ConnectionResetError, ValueError) as e:
+                if self.quit:
+                    break
+
+        except (ConnectionError, ValueError) as e:
             log.info("Connection Error from %s: %r", self.addr, e)
 
         finally:
+            if self.registered:
+                members = self.state.remove_user(self.user)
+                reply = Message(
+                    self.user.build_prefix_string(), "QUIT", [self.quit_reason]
+                )
+                for member in members:
+                    await member.deliver(reply)
+
             self.writer.close()
             try:
                 await self.writer.wait_closed()

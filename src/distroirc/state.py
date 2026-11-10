@@ -42,8 +42,21 @@ class State:
         self.users: dict[str, User] = {}
         self.channels: dict[str, set[User]] = defaultdict(set)
 
+    def channel_exists(self, channel_name: str) -> bool:
+        return normalize(channel_name) in self.channels
+
+    def user_in_channel(self, user: User, channel_name: str) -> bool:
+        return user in self.channels.get(normalize(channel_name), set())
+
     def nick_taken(self, nick: str) -> bool:
         return normalize(nick) in self.users
+
+    def nick_change(self, user: User, new_nick: str) -> None:
+        old_nick: str = normalize(user.nick)
+        if old_nick != normalize(new_nick):
+            self.users[normalize(new_nick)] = self.users.pop(old_nick)
+
+        user.nick = new_nick
 
     def add_user(self, user: User) -> None:
         self.users[normalize(user.nick)] = user
@@ -51,8 +64,21 @@ class State:
     def find_user(self, nick: str) -> User | None:
         return self.users.get(normalize(nick))
 
-    def join(self, user: User, channel_name: str) -> None:
+    def shared_members(self, user: User) -> set[User]:
+        result_set: set[User] = set()
+        for member_set in self.channels.values():
+            if user in member_set:
+                result_set.update(member_set - {user})
+
+        return result_set
+
+    def join(self, user: User, channel_name: str) -> set[User] | None:
+        if self.user_in_channel(user, channel_name):
+            return
+
         self.channels[normalize(channel_name)].add(user)
+
+        return self.members(channel_name)
 
     def members(self, channel_name: str) -> set[User]:
         user_set = self.channels.get(normalize(channel_name), set())
@@ -60,14 +86,12 @@ class State:
         return user_set
 
     def remove_user(self, user: User) -> set[User]:
-        result_set = set()
-        for channel in list(self.channels.keys()):
-            user_set = self.channels[channel]
-            if user in user_set:
-                result_set.update(user_set - {user})
+        result_set = self.shared_members(user)
+        for channel, user_set in list(self.channels.items()):
             user_set.discard(user)
             if not user_set:
                 del self.channels[channel]
+
         self.users.pop(normalize(user.nick), None)
         return result_set
 
