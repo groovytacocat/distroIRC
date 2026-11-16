@@ -1,0 +1,29 @@
+networks:
+  groovynet:
+
+services:
+  irc0:
+    build: .
+    networks:
+      - groovynet
+    ports:
+      - "6660:6667"
+    environment:
+      SERVER_NAME: srv0
+  irc1:
+    build: .
+    networks:
+      - groovynet
+    ports:
+      - "6661:6667"
+    environment:
+      SERVER_NAME: srv1
+  irc2:
+    build: .
+    networks:
+      - groovynet
+    ports:
+      - "6662:6667"
+    environment:
+      SERVER_NAME: srv2
+
