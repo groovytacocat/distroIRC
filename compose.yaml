@@ -9,7 +9,12 @@ services:
     ports:
       - "6660:6667"
     environment:
-      SERVER_NAME: srv0
+      SERVER_NAME: irc0
+      SERVER_SID: '0AA'
+      SERVER_DESC: "Server Node 0"
+      LOG_LEVEL: "INFO"
+      PEERS: "irc1:6668,irc2:6668"
+      LINK_PASSWORD: "secret"
   irc1:
     build: .
     networks:
@@ -17,7 +22,12 @@ services:
     ports:
       - "6661:6667"
     environment:
-      SERVER_NAME: srv1
+      SERVER_NAME: irc1
+      SERVER_SID: '1AA'
+      SERVER_DESC: "Server Node 1"
+      LOG_LEVEL: "INFO"
+      PEERS: "irc0:6668,irc2:6668"
+      LINK_PASSWORD: "secret"
   irc2:
     build: .
     networks:
@@ -25,5 +35,9 @@ services:
     ports:
       - "6662:6667"
     environment:
-      SERVER_NAME: srv2
-
+      SERVER_NAME: irc2
+      SERVER_SID: '2AA'
+      SERVER_DESC: "Server Node 2"
+      LOG_LEVEL: "INFO"
+      PEERS: "irc0:6668,irc1:6668"
+      LINK_PASSWORD: "secret"

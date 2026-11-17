@@ -1,5 +1,8 @@
 import os
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass
+
+SERVER_PATTERN = r"[0-9][A-Z0-9]{2}"
 
 
 @dataclass(frozen=True)
@@ -9,18 +12,35 @@ class Config:
     link_port: int
     peers: list[Peer]
     link_password: str
+    log_level: str
+    server_sid: str
+    server_desc: str = ""
 
     @classmethod
     def load_config(cls) -> Config:
-        server_name = os.environ.get("SERVER_NAME")
-        if not server_name:
-            raise ValueError("SERVER_NAME must be set")
+        server_name = config_parse("SERVER_NAME")
+        link_password = config_parse("LINK_PASSWORD")
+        server_sid = config_parse("SERVER_SID")
+        if re.fullmatch(SERVER_PATTERN, server_sid) is None:
+            raise ValueError(
+                f"SERVER_SID '{server_sid}' must be digit + 2 uppercase letters/digits"
+            )
 
-        client_port = int(os.environ.get("CLIENT_PORT", "6667"))
-        link_port = int(os.environ.get("LINK_PORT", "6668"))
-        peers = parse_peers(os.environ.get("PEERS", ""))
-        link_password = os.environ.get("LINK_PASSWORD", "password")
-        return cls(server_name, client_port, link_port, peers, link_password)
+        server_desc = config_parse("SERVER_DESC", "")
+        client_port = int(config_parse("CLIENT_PORT", "6667"))
+        link_port = int(config_parse("LINK_PORT", "6668"))
+        peers = parse_peers(config_parse("PEERS", ""))
+        log_level = config_parse("LOG_LEVEL", "INFO").upper()
+        return cls(
+            server_name,
+            client_port,
+            link_port,
+            peers,
+            link_password,
+            log_level,
+            server_sid,
+            server_desc,
+        )
 
 
 def parse_peers(line: str) -> list[Peer]:
@@ -33,6 +53,15 @@ def parse_peers(line: str) -> list[Peer]:
         port = int(port)
         peers.append(Peer(host, port))
     return peers
+
+
+def config_parse(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    if default is None:
+        raise ValueError(f"{name} must be set")
+    return default
 
 
 @dataclass(frozen=True)

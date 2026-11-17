@@ -10,10 +10,12 @@ def main() -> None:
     cfg = Config.load_config()
 
     logging.basicConfig(
-        level=logging.INFO,
+        level=cfg.log_level,
         format=f"[{cfg.server_name}] %(asctime)s %(levelname)s %(message)s",
         datefmt="%H:%M:%S",
     )
+
+    log.setLevel(cfg.log_level)
 
     try:
         asyncio.run(run(cfg))
