@@ -3,11 +3,12 @@ import logging
 import re
 
 from dataclasses import dataclass, field
-from functools import partial
+from collections.abc import Callable
 
 from .config import Config, Peer, SERVER_PATTERN
 from .protocol import Message
-from .state import State
+from .state import State, User
+from .tls import ssl_ctx
 
 log = logging.getLogger(__name__)
 
@@ -16,12 +17,28 @@ MAX_DELAY = 8
 TIMEOUT = 5
 
 
+def uid_msg(user: User) -> Message:
+    return Message(
+        user.uid[:3],
+        "UID",
+        [
+            user.uid,
+            user.nick,
+            str(user.nick_ts),
+            user.username,
+            user.host,
+            user.real_name,
+        ],
+    )
+
+
 class LinkManager:
     def __init__(self, config: Config, state: State) -> None:
         self.config = config
         self.state = state
         self.links: dict[str, Link] = {}
         self.dial_tasks: set[asyncio.Task] = set()
+        self.ssl_ctx = ssl_ctx.build_ctx(config)
 
     async def handle_link(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -34,7 +51,12 @@ class LinkManager:
         delay = INITIAL_DELAY
         while True:
             try:
-                reader, writer = await asyncio.open_connection(peer.host, peer.port)
+                reader, writer = await asyncio.open_connection(
+                    peer.host,
+                    peer.port,
+                    ssl=self.ssl_ctx.client if self.config.tls_flag else None,
+                    server_hostname=peer.host if self.config.tls_flag else None,
+                )
                 log.info("Connected to %s", peer.host)
             except OSError as e:
                 if delay == INITIAL_DELAY:
@@ -70,6 +92,26 @@ class LinkManager:
             log.info("Link to %s ended", peer.host)
             await asyncio.sleep(delay)
 
+    async def broadcast(self, msg: Message) -> None:
+        tasks = [link.send(msg) for link in list(self.links.values())]
+        await asyncio.gather(*tasks)
+
+    async def broadcast_to_channel(self, channel: str, msg: Message) -> None:
+        tasks = [link.send(msg) for link in self.peers_for_channel(channel)]
+        await asyncio.gather(*tasks)
+
+    async def send_to_sid(self, sid: str, msg: Message) -> bool:
+        link = self.links.get(sid)
+        if not link:
+            log.debug("No link for %s", sid)
+            return False
+
+        await link.send(msg)
+        return True
+
+    def peers_for_channel(self, channel: str) -> list[Link]:
+        return list(self.links.values())
+
     def start(self) -> None:
         for peer in self.config.peers:
             if self.config.server_name < peer.host:
@@ -100,13 +142,26 @@ class Link:
     peer_sid: str | None = None
     established: bool = False
     synced: bool = False
+    handlers: dict[str, Callable] = field(init=False, repr=False)
 
     @property
     def label(self) -> str:
         return self.peer_name if self.peer_name else f"{self.addr[0]}:{self.addr[1]}"
 
+    @property
+    def state(self) -> State:
+        return self.manager.state
+
     def __post_init__(self) -> None:
         self.addr = self.writer.get_extra_info("peername")
+        self.handlers = {
+            "UID": self.handle_uid,
+            "JOIN": self.handle_join,
+            "PART": self.handle_part,
+            "PRIVMSG": self.handle_priv,
+            "NICK": self.handle_nick,
+            "QUIT": self.handle_quit,
+        }
 
     async def send(self, msg: Message) -> None:
         if self.writer.is_closing():
@@ -257,6 +312,183 @@ class Link:
 
         return True
 
+    def user_check(self, msg: Message) -> User | None:
+        if not msg.prefix:
+            log.warning("%s sent %s with no prefix", self.label, msg.command)
+            return
+
+        if msg.prefix[:3] != self.peer_sid:
+            log.warning(
+                "%s sent %s for %s, which belongs to %s, not to this peer (%s)",
+                self.label,
+                msg.command,
+                msg.prefix,
+                msg.prefix[:3],
+                self.peer_sid,
+            )
+            return
+
+        user = self.state.find_user_uid(msg.prefix)
+        if user is None:
+            log.debug(
+                "%s sent %s for unknown user %s", self.label, msg.command, msg.prefix
+            )
+            return
+
+        return user
+
+    async def handle_uid(self, msg: Message) -> None:
+        if msg.prefix != self.peer_sid:
+            log.warning(
+                "%s sent %s claiming to be %s, but this peer is %s",
+                self.label,
+                msg.command,
+                msg.prefix,
+                self.peer_sid,
+            )
+            return
+        if msg.params[0][:3] != self.peer_sid:
+            log.warning(
+                "%s sent %s with invalid UID expecting %s and SID %s",
+                self.label,
+                msg.command,
+                msg.params[0],
+                self.peer_sid,
+            )
+            return
+        try:
+            uid, nick, ts, username, host, real_name = msg.params
+            nick_ts = int(ts)
+        except ValueError:
+            log.warning("%s sent malformed UID: %s", self.label, msg.params)
+            return
+
+        user = self.state.remote_user(uid, nick, nick_ts, username, host, real_name)
+        if user is None:
+            return
+        log.info("%s introduced %s (%s)", self.label, user.nick, user.uid)
+
+    async def handle_join(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        if len(msg.params) != 1:
+            log.warning(
+                "%s sent %s with invalid parameters %s",
+                self.label,
+                msg.command,
+                msg.params,
+            )
+            return
+
+        members = self.state.join(user, msg.params[0])
+        if not members:
+            return
+
+        client_msg = Message(user.build_prefix_string(), msg.command, msg.params)
+
+        for member in members:
+            await member.deliver(client_msg)
+
+    async def handle_part(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        if len(msg.params) < 1:
+            log.warning(
+                "%s sent %s with invalid parameters %s",
+                self.label,
+                msg.command,
+                msg.params,
+            )
+            return
+
+        members = self.state.part_channel(user, msg.params[0])
+
+        client_msg = Message(user.build_prefix_string(), msg.command, msg.params)
+
+        for member in members:
+            await member.deliver(client_msg)
+
+    async def handle_priv(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        if len(msg.params) < 2:
+            log.warning(
+                "%s sent malformed %s with %s", self.label, msg.command, msg.params
+            )
+            return
+
+        recipient = msg.params[0]
+
+        if recipient.startswith("#"):
+            members = self.state.members(recipient)
+
+            client_msg = Message(
+                user.build_prefix_string(), msg.command, [recipient, msg.params[1]]
+            )
+
+            for member in members:
+                await member.deliver(client_msg)
+        else:
+            rcving_user = self.state.find_user_uid(recipient)
+            if rcving_user is None:
+                log.debug("%s does not exist", recipient)
+                return
+            client_msg = Message(
+                user.build_prefix_string(),
+                msg.command,
+                [rcving_user.nick, msg.params[1]],
+            )
+            await rcving_user.deliver(client_msg)
+
+    async def handle_nick(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        try:
+            new_nick, ts = msg.params
+            nick_ts = int(ts)
+        except ValueError:
+            log.warning("%s sent malformed nick change %s", self.label, msg.params)
+            return
+
+        holder = self.state.find_user(new_nick)
+        if holder is not None and holder is not user:
+            log.warning("Nick %s in use by %s", new_nick, holder.uid)
+            return
+
+        old_prefix = user.build_prefix_string()
+
+        self.state.nick_change(user, new_nick)
+        user.nick_ts = nick_ts
+
+        client_msg = Message(old_prefix, msg.command, [new_nick])
+
+        members = self.state.shared_members(user)
+
+        for member in members:
+            await member.deliver(client_msg)
+
+    async def handle_quit(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        reason = msg.params[0] if msg.params else "Client Quit"
+
+        link_msg = Message(user.build_prefix_string(), msg.command, [reason])
+
+        members = self.state.remove_user(user)
+
+        for member in members:
+            await member.deliver(link_msg)
+
     async def run(self) -> None:
         try:
             async with asyncio.timeout(TIMEOUT):
@@ -268,6 +500,14 @@ class Link:
                 msg = await self.read_msg()
                 if msg is None:
                     break
+
+                handler = self.handlers.get(msg.command)
+                if handler is None:
+                    log.debug("Unknown command %s", msg.command)
+                    continue
+
+                await handler(msg)
+
         except TimeoutError:
             await self.reject("Handshake timeout")
         except ConnectionError as e:

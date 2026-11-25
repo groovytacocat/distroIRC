@@ -13,13 +13,22 @@ class Config:
     peers: list[Peer]
     link_password: str
     log_level: str
+    tls_flag: bool
     server_sid: str
     server_desc: str = ""
+    server_cert: str = "/certs/server.cert"
+    server_key: str = "/certs/server.key"
+    root_cert: str = "/certs/ca.cert"
 
     @classmethod
     def load_config(cls) -> Config:
         server_name = config_parse("SERVER_NAME")
+        client_port = int(config_parse("CLIENT_PORT", "6667"))
+        link_port = int(config_parse("LINK_PORT", "6668"))
+        peers = parse_peers(config_parse("PEERS", ""))
         link_password = config_parse("LINK_PASSWORD")
+        log_level = config_parse("LOG_LEVEL", "INFO").upper()
+        tls_flag = True if config_parse("LINK_TLS", "0") == "1" else False
         server_sid = config_parse("SERVER_SID")
         if re.fullmatch(SERVER_PATTERN, server_sid) is None:
             raise ValueError(
@@ -27,10 +36,6 @@ class Config:
             )
 
         server_desc = config_parse("SERVER_DESC", "")
-        client_port = int(config_parse("CLIENT_PORT", "6667"))
-        link_port = int(config_parse("LINK_PORT", "6668"))
-        peers = parse_peers(config_parse("PEERS", ""))
-        log_level = config_parse("LOG_LEVEL", "INFO").upper()
         return cls(
             server_name,
             client_port,
@@ -38,6 +43,7 @@ class Config:
             peers,
             link_password,
             log_level,
+            tls_flag,
             server_sid,
             server_desc,
         )

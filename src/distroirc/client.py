@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from .protocol import Message
 from .config import Config
 from .state import State, User
+from .link import LinkManager, uid_msg
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ class Client:
         config: Config,
         state: State,
         date_str: str,
+        link_man: LinkManager,
     ) -> None:
         self.reader = reader
         self.writer = writer
@@ -40,6 +42,7 @@ class Client:
         self.config = config
         self.state = state
         self.date_str = date_str
+        self.link_man = link_man
         self.user: User | None = None
         self.pending: Pending | None = Pending()
         self.quit: bool = False
@@ -88,19 +91,19 @@ class Client:
             return
         if not self.pending.complete():
             return
-        if self.state.nick_taken(self.pending.nick):
+
+        self.user = self.state.gen_user(
+            self,
+            self.pending.nick,
+            self.pending.username,
+            self.addr[0],
+            self.pending.real_name,
+        )
+        if not self.user:
             await self.send_numeric("433", self.pending.nick, "Nick in use")
             self.pending.nick = None
             return
 
-        self.user = User(
-            self.pending.nick,
-            self.pending.username,
-            self.addr[0],
-            self,
-            self.pending.real_name,
-        )
-        self.state.add_user(self.user)
         self.pending = None
 
         await self.send_numeric(
@@ -113,6 +116,9 @@ class Client:
             self.config.server_name,
             version("distroirc"),
         )
+
+        msg = uid_msg(self.user)
+        await self.link_man.broadcast(msg)
 
     async def handle_nick(self, msg: Message) -> None:
         if not msg.params:
@@ -144,6 +150,11 @@ class Client:
 
             for member in members:
                 await member.deliver(reply)
+
+            broad_msg = Message(
+                self.user.uid, "NICK", [msg.params[0], str(self.user.nick_ts)]
+            )
+            await self.link_man.broadcast(broad_msg)
 
     async def handle_user(self, msg: Message) -> None:
         if self.registered:
@@ -186,8 +197,10 @@ class Client:
         if not members:
             return
 
-        reply = Message(self.user.build_prefix_string(), "JOIN", [msg.params[0]])
+        broad_msg = Message(self.user.uid, "JOIN", [msg.params[0]])
+        await self.link_man.broadcast(broad_msg)
 
+        reply = Message(self.user.build_prefix_string(), "JOIN", [msg.params[0]])
         for member in members:
             await member.deliver(reply)
 
@@ -210,6 +223,9 @@ class Client:
             self.user.build_prefix_string(), "PART", [msg.params[0], *msg.params[1:2]]
         )
         members = self.state.part_channel(self.user, msg.params[0])
+
+        broad_msg = Message(self.user.uid, "PART", [msg.params[0], *msg.params[1:2]])
+        await self.link_man.broadcast(broad_msg)
 
         for member in members:
             await member.deliver(reply)
@@ -240,12 +256,25 @@ class Client:
 
             for member in members - {self.user}:
                 await member.deliver(reply)
+
+            broad_msg = Message(self.user.uid, "PRIVMSG", [recipient, msg.params[1]])
+            await self.link_man.broadcast_to_channel(recipient, broad_msg)
+
         else:
             rcving_user = self.state.find_user(recipient)
             if rcving_user is None:
                 await self.send_numeric("401", recipient, "No such nick")
                 return
-            await rcving_user.deliver(reply)
+
+            if self.state.is_local(rcving_user):
+                await rcving_user.deliver(reply)
+            else:
+                msg = Message(
+                    self.user.uid, "PRIVMSG", [rcving_user.uid, msg.params[1]]
+                )
+                res = await self.link_man.send_to_sid(rcving_user.uid[:3], msg)
+                if not res:
+                    await self.send_numeric("401", recipient, "No such nick")
 
     async def handle_quit(self, msg: Message) -> None:
         self.quit = True
@@ -306,6 +335,9 @@ class Client:
                 for member in members:
                     await member.deliver(reply)
 
+                broad_msg = Message(self.user.uid, "QUIT", [self.quit_reason])
+                await self.link_man.broadcast(broad_msg)
+
             self.writer.close()
             try:
                 await self.writer.wait_closed()
@@ -319,8 +351,9 @@ async def handle_client(
     config: Config,
     state: State,
     date_str: str,
+    link_man: LinkManager,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
 ) -> None:
-    client = Client(reader, writer, config, state, date_str)
+    client = Client(reader, writer, config, state, date_str, link_man)
     await client.run()

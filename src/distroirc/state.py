@@ -1,4 +1,7 @@
 import logging
+import time
+import secrets
+
 from typing import TYPE_CHECKING
 from collections import defaultdict
 from .protocol import Message
@@ -15,13 +18,22 @@ def normalize(name: str) -> str:
 
 class User:
     def __init__(
-        self, nick: str, username: str, host: str, client: Client, real_name: str = ""
+        self,
+        nick: str,
+        uid: str,
+        username: str,
+        host: str,
+        client: Client | None,
+        real_name: str = "",
+        nick_ts: int = 0,
     ) -> None:
         self.nick: str = nick
+        self.uid: str = uid
         self.username: str = username
-        self.real_name: str = real_name
         self.host: str = host
-        self.client: Client = client
+        self.client: Client | None = client
+        self.real_name: str = real_name
+        self.nick_ts: int = nick_ts
 
     def build_prefix_string(self) -> str:
         return f"{self.nick}!{self.username}@{self.host}"
@@ -38,9 +50,81 @@ class User:
 
 
 class State:
-    def __init__(self) -> None:
+    def __init__(self, sid: str) -> None:
         self.users: dict[str, User] = {}
+        self.users_by_uid: dict[str, User] = {}
         self.channels: dict[str, set[User]] = defaultdict(set)
+        self.server_sid = sid
+
+    def gen_uid(self) -> str:
+        while True:
+            res = f"{self.server_sid}{secrets.token_hex(3)}"
+            if res in self.users_by_uid:
+                continue
+            else:
+                return res
+
+    def gen_user(
+        self, client: Client, nick: str, username: str, host: str, real_name: str
+    ) -> User | None:
+        if self.nick_taken(nick):
+            return
+        uid = self.gen_uid()
+        nick_ts = time.time_ns() // 1_000_000_000
+        user = User(
+            nick,
+            uid,
+            username,
+            host,
+            client,
+            real_name,
+            nick_ts,
+        )
+        self.add_user(user)
+
+        return user
+
+    def remote_user(
+        self,
+        uid: str,
+        nick: str,
+        nick_ts: int,
+        username: str,
+        host: str,
+        real_name: str,
+    ) -> User | None:
+        if uid in self.users_by_uid:
+            log.info(
+                "Duplicate UID %s (nick %s); already known as %s",
+                uid,
+                nick,
+                self.find_user_uid(uid).nick,
+            )
+            return
+
+        if self.nick_taken(nick):
+            log.warning(
+                "UID %s: nick %s already in use by %s",
+                uid,
+                nick,
+                self.find_user(nick).uid,
+            )
+            return
+
+        user = User(
+            nick,
+            uid,
+            username,
+            host,
+            None,
+            real_name,
+            nick_ts,
+        )
+        self.add_user(user)
+        return user
+
+    def is_local(self, user: User) -> bool:
+        return user.uid[:3] == self.server_sid
 
     def channel_exists(self, channel_name: str) -> bool:
         return normalize(channel_name) in self.channels
@@ -57,12 +141,18 @@ class State:
             self.users[normalize(new_nick)] = self.users.pop(old_nick)
 
         user.nick = new_nick
+        if self.is_local(user):
+            user.nick_ts = time.time_ns() // 1_000_000_000
 
     def add_user(self, user: User) -> None:
         self.users[normalize(user.nick)] = user
+        self.users_by_uid[user.uid] = user
 
     def find_user(self, nick: str) -> User | None:
         return self.users.get(normalize(nick))
+
+    def find_user_uid(self, uid: str) -> User | None:
+        return self.users_by_uid.get(uid)
 
     def shared_members(self, user: User) -> set[User]:
         result_set: set[User] = set()
@@ -93,6 +183,7 @@ class State:
                 del self.channels[channel]
 
         self.users.pop(normalize(user.nick), None)
+        self.users_by_uid.pop(user.uid, None)
         return result_set
 
     def part_channel(self, user: User, channel_name: str) -> set[User] | None:

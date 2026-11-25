@@ -12,19 +12,24 @@ log = logging.getLogger(__name__)
 
 async def run(config: Config) -> None:
     date_str: str = datetime.now(timezone.utc).strftime("%a %b %d %H:%M:%S %Y")
-    state: State = State()
+    state: State = State(config.server_sid)
+
+    link_man = LinkManager(config, state)
+    link_man.start()
+
     client_server: asyncio.Server = await asyncio.start_server(
-        partial(handle_client, config, state, date_str), "0.0.0.0", config.client_port
+        partial(handle_client, config, state, date_str, link_man),
+        "0.0.0.0",
+        config.client_port,
     )
 
     log.info("Client Server listening on port: %d", config.client_port)
 
-    link_man = LinkManager(config, state)
-
-    link_man.start()
-
     link_server = await asyncio.start_server(
-        link_man.handle_link, "0.0.0.0", config.link_port
+        link_man.handle_link,
+        "0.0.0.0",
+        config.link_port,
+        ssl=link_man.ssl_ctx.server if config.tls_flag else None,
     )
 
     log.info("Link Server listening on port: %d", config.link_port)

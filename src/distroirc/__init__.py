@@ -15,7 +15,8 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
 
-    log.setLevel(cfg.log_level)
+#    log.setLevel(cfg.log_level)
+    log.setLevel("DEBUG")
 
     try:
         asyncio.run(run(cfg))

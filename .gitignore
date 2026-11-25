@@ -10,3 +10,5 @@ wheels/
 .venv
 scripts/
 tests/
+certs/
+captures/
