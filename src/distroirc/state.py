@@ -49,6 +49,13 @@ class User:
             )
 
 
+def collision_winner(user_a: User, user_b: User) -> User:
+    if user_a.nick_ts < user_b.nick_ts:
+        return user_a
+    elif user_a.nick_ts == user_b.nick_ts:
+
+
+
 class State:
     def __init__(self, sid: str) -> None:
         self.users: dict[str, User] = {}

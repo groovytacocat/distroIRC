@@ -344,6 +344,18 @@ class Link:
 
         return user
 
+    def server_check(self, msg: Message) -> bool:
+        if msg.prefix != self.peer_sid:
+            log.warning(
+                "%s sent %s claiming to be %s, but this peer is %s",
+                self.label,
+                msg.command,
+                msg.prefix,
+                self.peer_sid,
+            )
+            return False
+        return True
+
     async def handle_uid(self, msg: Message) -> None:
         if msg.prefix != self.peer_sid:
             log.warning(
@@ -497,16 +509,14 @@ class Link:
             await member.deliver(link_msg)
 
     async def handle_eob(self, msg: Message) -> None:
-        user = self.user_check(msg)
-        if user is None:
+        if not self.server_check(msg):
             return
 
         log.info("Burst from %s is complete", self.label)
         self.synced = True
 
     async def handle_error(self, msg: Message) -> None:
-        user = self.user_check(msg)
-        if user is None:
+        if not self.server_check(msg):
             return
 
         log.warning("%s closed the link: %s", self.label, msg.params)
