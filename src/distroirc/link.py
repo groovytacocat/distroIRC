@@ -166,6 +166,17 @@ class Link:
             "ERROR": self.handle_error,
         }
 
+    async def _collision_handler(self, renamed: User, old_prefix: str) -> None:
+        client_msg = Message(old_prefix, "NICK", [renamed.nick])
+        recipients = self.state.shared_members(renamed) | {renamed}
+        for rcvr in recipients:
+            await rcvr.deliver(client_msg)
+
+        if self.state.is_local(renamed):
+            await self.manager.broadcast(
+                Message(renamed.uid, "NICK", [renamed.nick, str(renamed.nick_ts)])
+            )
+
     async def send(self, msg: Message) -> None:
         if self.writer.is_closing():
             return
@@ -382,10 +393,15 @@ class Link:
             log.warning("%s sent malformed UID: %s", self.label, msg.params)
             return
 
-        user = self.state.remote_user(uid, nick, nick_ts, username, host, real_name)
+        user, renamed, old_prefix = self.state.remote_user(
+            uid, nick, nick_ts, username, host, real_name
+        )
         if user is None:
             return
         log.info("%s introduced %s (%s)", self.label, user.nick, user.uid)
+
+        if renamed:
+            await self._collision_handler(renamed, old_prefix)
 
     async def handle_join(self, msg: Message) -> None:
         user = self.user_check(msg)
@@ -477,21 +493,16 @@ class Link:
             log.warning("%s sent malformed nick change %s", self.label, msg.params)
             return
 
-        holder = self.state.find_user(new_nick)
-        if holder is not None and holder is not user:
-            log.warning("Nick %s in use by %s", new_nick, holder.uid)
-            return
-
         old_prefix = user.build_prefix_string()
 
-        self.state.nick_change(user, new_nick)
-        user.nick_ts = nick_ts
+        result = self.state.remote_nick_change(user, new_nick, nick_ts)
 
-        client_msg = Message(old_prefix, msg.command, [new_nick])
+        if result.renamed:
+            await self._collision_handler(result.renamed, result.old_prefix)
 
-        members = self.state.shared_members(user)
+        client_msg = Message(old_prefix, msg.command, [user.nick])
 
-        for member in members:
+        for member in self.state.shared_members(user):
             await member.deliver(client_msg)
 
     async def handle_quit(self, msg: Message) -> None:

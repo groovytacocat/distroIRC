@@ -2,7 +2,7 @@ import logging
 import time
 import secrets
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from collections import defaultdict
 from .protocol import Message
 
@@ -49,11 +49,16 @@ class User:
             )
 
 
-def collision_winner(user_a: User, user_b: User) -> User:
-    if user_a.nick_ts < user_b.nick_ts:
-        return user_a
-    elif user_a.nick_ts == user_b.nick_ts:
+def collision_winner(user_a: User, user_b: User) -> tuple[User, User]:
+    if (user_a.nick_ts, user_a.uid[:3]) < (user_b.nick_ts, user_b.uid[:3]):
+        return user_a, user_b
+    return user_b, user_a
 
+
+class CollisionResult(NamedTuple):
+    user: User | None
+    renamed: User | None = None
+    old_prefix: str | None = None
 
 
 class State:
@@ -99,7 +104,7 @@ class State:
         username: str,
         host: str,
         real_name: str,
-    ) -> User | None:
+    ) -> CollisionResult:
         if uid in self.users_by_uid:
             log.info(
                 "Duplicate UID %s (nick %s); already known as %s",
@@ -107,16 +112,7 @@ class State:
                 nick,
                 self.find_user_uid(uid).nick,
             )
-            return
-
-        if self.nick_taken(nick):
-            log.warning(
-                "UID %s: nick %s already in use by %s",
-                uid,
-                nick,
-                self.find_user(nick).uid,
-            )
-            return
+            return CollisionResult(None)
 
         user = User(
             nick,
@@ -127,8 +123,35 @@ class State:
             real_name,
             nick_ts,
         )
+        existing = self.find_user(nick)
+
+        if existing:
+            _, loser = collision_winner(existing, user)
+            if existing is loser:
+                old_prefix = self.force_rename(existing)
+                self.add_user(user)
+
+                log.info(
+                    "%s lost nick %s to %s, now %s",
+                    existing.uid,
+                    nick,
+                    user.uid,
+                    existing.nick,
+                )
+
+                return CollisionResult(user, existing, old_prefix)
+            else:
+                user.nick = f"u{user.uid}"
+                log.info(
+                    "%s lost nick %s to %s, now %s",
+                    user.uid,
+                    nick,
+                    existing.uid,
+                    user.nick,
+                )
+
         self.add_user(user)
-        return user
+        return CollisionResult(user)
 
     def is_local(self, user: User) -> bool:
         return user.uid[:3] == self.server_sid
@@ -145,14 +168,61 @@ class State:
     def nick_taken(self, nick: str) -> bool:
         return normalize(nick) in self.users
 
-    def nick_change(self, user: User, new_nick: str) -> None:
-        old_nick: str = normalize(user.nick)
-        if old_nick != normalize(new_nick):
-            self.users[normalize(new_nick)] = self.users.pop(old_nick)
+    def _rekey_nick(self, user: User, new_nick: str) -> bool:
+        old_key = normalize(user.nick)
+        new_key = normalize(new_nick)
 
         user.nick = new_nick
-        if self.is_local(user):
+        if old_key != new_key:
+            self.users[new_key] = self.users.pop(old_key)
+            return True
+
+        return False
+
+    def nick_change(self, user: User, new_nick: str) -> None:
+        change = self._rekey_nick(user, new_nick)
+        if self.is_local(user) and change:
             user.nick_ts = time.time_ns() // 1_000_000_000
+
+    def remote_nick_change(
+        self, user: User, new_nick: str, nick_ts: int
+    ) -> CollisionResult:
+        user.nick_ts = nick_ts
+        existing = self.find_user(new_nick)
+
+        if not existing or existing is user:
+            self._rekey_nick(user, new_nick)
+            return CollisionResult(user)
+        else:
+            _, loser = collision_winner(existing, user)
+            if existing is loser:
+                old_prefix = self.force_rename(existing)
+                self._rekey_nick(user, new_nick)
+
+                log.info(
+                    "%s lost nick %s to %s, now %s",
+                    existing.uid,
+                    new_nick,
+                    user.uid,
+                    existing.nick,
+                )
+
+                return CollisionResult(user, existing, old_prefix)
+            else:
+                self.force_rename(user)
+                log.info(
+                    "%s lost nick %s to %s, now %s",
+                    user.uid,
+                    new_nick,
+                    existing.uid,
+                    user.nick,
+                )
+                return CollisionResult(user)
+
+    def force_rename(self, user: User) -> str:
+        old_prefix = user.build_prefix_string()
+        self._rekey_nick(user, f"u{user.uid}")
+        return old_prefix
 
     def add_user(self, user: User) -> None:
         self.users[normalize(user.nick)] = user

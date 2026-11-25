@@ -24,7 +24,8 @@ class Pending:
 
 class Client:
     PRE_REGISTRATION = {"NICK", "USER", "PING", "PONG", "QUIT"}
-    NICK_PATTERN = r"[a-zA-Z]\w{2,9}"
+    NICK_PATTERN = r"[a-z]\w{2,9}"
+    RESERVED_NICK_PATTERN = r"u[0-9][a-z0-9]{2}[a-f0-9]{6}"
     CHAN_PATTERN = r"#\w{1,49}"
 
     def __init__(
@@ -125,9 +126,15 @@ class Client:
             await self.send_numeric("431", "No nick provided")
             return
 
-        match = re.fullmatch(self.NICK_PATTERN, msg.params[0], re.ASCII)
+        nick_match = re.fullmatch(
+            self.NICK_PATTERN, msg.params[0], (re.ASCII | re.IGNORECASE)
+        )
 
-        if match is None:
+        rsrv_match = re.fullmatch(
+            self.RESERVED_NICK_PATTERN, msg.params[0], (re.ASCII | re.IGNORECASE)
+        )
+
+        if nick_match is None or rsrv_match is not None:
             await self.send_numeric("432", msg.params[0], "Nick invalid")
             return
 
