@@ -1,3 +1,10 @@
+x-common-env: &common-env
+  LOG_LEVEL: "INFO"
+  LINK_PASSWORD: "secret"
+  LINK_TLS: "1"
+  HEARTBEAT_INTERVAL: "3.0"
+  HEARTBEAT_TIMEOUT: "9.0"
+
 networks:
   groovynet:
 
@@ -13,13 +20,11 @@ services:
       - ./certs/irc0.cert:/certs/server.cert:ro
       - ./certs/irc0.key:/certs/server.key:ro
     environment:
+      <<: *common-env
       SERVER_NAME: irc0
       SERVER_SID: '0AA'
       SERVER_DESC: "Server Node 0"
-      LOG_LEVEL: "INFO"
       PEERS: "irc1:6668,irc2:6668"
-      LINK_PASSWORD: "secret"
-      LINK_TLS : "1"
   irc1:
     build: .
     networks:
@@ -31,13 +36,11 @@ services:
       - ./certs/irc1.cert:/certs/server.cert:ro
       - ./certs/irc1.key:/certs/server.key:ro
     environment:
+      <<: *common-env
       SERVER_NAME: irc1
       SERVER_SID: '1AA'
       SERVER_DESC: "Server Node 1"
-      LOG_LEVEL: "INFO"
       PEERS: "irc0:6668,irc2:6668"
-      LINK_PASSWORD: "secret"
-      LINK_TLS : "1"
   irc2:
     build: .
     networks:
@@ -49,10 +52,8 @@ services:
       - ./certs/irc2.cert:/certs/server.cert:ro
       - ./certs/irc2.key:/certs/server.key:ro
     environment:
+      <<: *common-env
       SERVER_NAME: irc2
       SERVER_SID: '2AA'
       SERVER_DESC: "Server Node 2"
-      LOG_LEVEL: "INFO"
       PEERS: "irc0:6668,irc1:6668"
-      LINK_PASSWORD: "secret"
-      LINK_TLS : "1"

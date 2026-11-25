@@ -266,6 +266,14 @@ class State:
         self.users_by_uid.pop(user.uid, None)
         return result_set
 
+    def remove_users_from_server(self, lost_sid: str) -> list[tuple[User, set[User]]]:
+        lost_users = []
+        for uid, user in sorted(self.users_by_uid.items()):
+            if uid[:3] == lost_sid:
+                lost_users.append((user, self.remove_user(user)))
+
+        return lost_users
+
     def part_channel(self, user: User, channel_name: str) -> set[User] | None:
         norm_channel_name = normalize(channel_name)
         user_set = self.channels.get(norm_channel_name)

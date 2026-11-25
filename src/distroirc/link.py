@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import time
 
 from dataclasses import dataclass, field, replace
 from collections.abc import Callable
@@ -126,10 +127,12 @@ class LinkManager:
             self.links[link.peer_sid] = link
         return
 
-    def unregister(self, link: Link) -> None:
+    def unregister(self, link: Link) -> bool:
         assert link.peer_sid is not None
         if self.links.get(link.peer_sid) is link:
             del self.links[link.peer_sid]
+            return True
+        return False
 
 
 @dataclass(eq=False)
@@ -144,6 +147,8 @@ class Link:
     established: bool = False
     synced: bool = False
     handlers: dict[str, Callable] = field(init=False, repr=False)
+    last_heard: float = field(default=0.0, init=False)
+    _heartbeat: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
 
     @property
     def label(self) -> str:
@@ -164,7 +169,27 @@ class Link:
             "QUIT": self.handle_quit,
             "EOB": self.handle_eob,
             "ERROR": self.handle_error,
+            "PING": self.handle_ping,
+            "PONG": self.handle_pong,
         }
+        self.last_heard = time.monotonic()
+
+    async def heartbeat(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.manager.config.heart_interval)
+                elapsed = time.monotonic() - self.last_heard
+                if elapsed >= self.manager.config.heart_timeout:
+                    log.warning(
+                        "%s has not been heard from in %ds", self.label, elapsed
+                    )
+                    self.writer.close()
+                    return
+
+                ping_msg = Message(self.state.server_sid, "PING", [str(time.time())])
+                await self.send(ping_msg)
+        except asyncio.CancelledError:
+            pass
 
     async def _collision_handler(self, renamed: User, old_prefix: str) -> None:
         client_msg = Message(old_prefix, "NICK", [renamed.nick])
@@ -218,6 +243,8 @@ class Link:
             raw: bytes = await self.reader.readline()
             if not raw:
                 return
+
+            self.last_seen = time.monotonic()
 
             decode: str = raw.decode("utf-8", errors="replace").strip("\r\n")
 
@@ -532,6 +559,22 @@ class Link:
 
         log.warning("%s closed the link: %s", self.label, msg.params)
 
+    async def handle_ping(self, msg: Message) -> None:
+        if not self.server_check(msg):
+            return
+        if len(msg.params) != 1:
+            return
+
+        reply = Message(self.state.server_sid, "PONG", msg.params)
+        await self.send(reply)
+
+    async def handle_pong(self, msg: Message) -> None:
+        if not self.server_check(msg):
+            return
+        log.debug(
+            "%s received %s from %s", self.label, msg.command, self.state.server_sid
+        )
+
     async def run(self) -> None:
         try:
             async with asyncio.timeout(TIMEOUT):
@@ -554,6 +597,10 @@ class Link:
 
             for msg in burst:
                 await self.send(msg)
+
+            self.last_heard = time.monotonic()
+
+            self._heartbeat = asyncio.create_task(self.heartbeat())
 
             while True:
                 msg = await self.read_msg()
@@ -584,8 +631,23 @@ class Link:
         except ConnectionError as e:
             log.info("Peer %s had error %s", self.label, e)
         finally:
-            if self.established:
-                self.manager.unregister(self)
+            if self._heartbeat is not None:
+                self._heartbeat.cancel()
+            if self.established and self.manager.unregister(self):
+                net_splits = self.state.remove_users_from_server(self.peer_sid)
+                for user, members in net_splits:
+                    ns_msg = Message(
+                        user.build_prefix_string(),
+                        "QUIT",
+                        [
+                            f"{self.manager.config.server_name}.groovy.net {self.peer_name}.groovy.net"
+                        ],
+                    )
+                    for member in members:
+                        await member.deliver(ns_msg)
+                log.info(
+                    "link to %s lost: removed %d users", self.peer_name, len(net_splits)
+                )
 
             self.writer.close()
             try:

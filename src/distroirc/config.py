@@ -14,6 +14,8 @@ class Config:
     link_password: str
     log_level: str
     tls_flag: bool
+    heart_interval: float
+    heart_timeout: float
     server_sid: str
     server_desc: str = ""
     server_cert: str = "/certs/server.cert"
@@ -29,6 +31,14 @@ class Config:
         link_password = config_parse("LINK_PASSWORD")
         log_level = config_parse("LOG_LEVEL", "INFO").upper()
         tls_flag = True if config_parse("LINK_TLS", "0") == "1" else False
+        heart_interval = float(config_parse("HEARTBEAT_INTERVAL", "3.0"))
+        heart_timeout = float(config_parse("HEARTBEAT_TIMEOUT", "6.0"))
+
+        if not (0 < heart_interval <= heart_timeout):
+            raise ValueError(
+                f"HEARTBEAT_INTERVAL '{heart_interval}' and HEARTBEAT_TIMEOUT '{heart_timeout}' must be positive and INTERVAL <= TIMEOUT"
+            )
+
         server_sid = config_parse("SERVER_SID")
         if re.fullmatch(SERVER_PATTERN, server_sid) is None:
             raise ValueError(
@@ -36,6 +46,7 @@ class Config:
             )
 
         server_desc = config_parse("SERVER_DESC", "")
+
         return cls(
             server_name,
             client_port,
@@ -44,6 +55,8 @@ class Config:
             link_password,
             log_level,
             tls_flag,
+            heart_interval,
+            heart_timeout,
             server_sid,
             server_desc,
         )
