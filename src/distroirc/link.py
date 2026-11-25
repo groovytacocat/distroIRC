@@ -162,6 +162,8 @@ class Link:
             "PRIVMSG": self.handle_priv,
             "NICK": self.handle_nick,
             "QUIT": self.handle_quit,
+            "EOB": self.handle_eob,
+            "ERROR": self.handle_error,
         }
 
     async def send(self, msg: Message) -> None:
@@ -494,12 +496,43 @@ class Link:
         for member in members:
             await member.deliver(link_msg)
 
+    async def handle_eob(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        log.info("Burst from %s is complete", self.label)
+        self.synced = True
+
+    async def handle_error(self, msg: Message) -> None:
+        user = self.user_check(msg)
+        if user is None:
+            return
+
+        log.warning("%s closed the link: %s", self.label, msg.params)
+
     async def run(self) -> None:
         try:
             async with asyncio.timeout(TIMEOUT):
                 valid = await self.handshake()
                 if not valid:
                     return
+
+            burst = []
+
+            locals = self.state.local_users()
+            for local in locals:
+                burst.append(uid_msg(local))
+
+            for channel, members in list(self.state.channels.items()):
+                for member in members:
+                    if self.state.is_local(member):
+                        burst.append(Message(member.uid, "JOIN", [channel]))
+
+            burst.append(Message(self.state.server_sid, "EOB", []))
+
+            for msg in burst:
+                await self.send(msg)
 
             while True:
                 msg = await self.read_msg()

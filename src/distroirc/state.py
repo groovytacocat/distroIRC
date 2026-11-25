@@ -126,6 +126,9 @@ class State:
     def is_local(self, user: User) -> bool:
         return user.uid[:3] == self.server_sid
 
+    def local_users(self) -> list[User]:
+        return [u for u in self.users_by_uid.values() if self.is_local(u)]
+
     def channel_exists(self, channel_name: str) -> bool:
         return normalize(channel_name) in self.channels
 
