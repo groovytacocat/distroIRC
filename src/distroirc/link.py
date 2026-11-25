@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable
 
 from .config import Config, Peer, SERVER_PATTERN
@@ -37,6 +37,7 @@ class LinkManager:
         self.config = config
         self.state = state
         self.links: dict[str, Link] = {}
+        self.lc = 0
         self.dial_tasks: set[asyncio.Task] = set()
         self.ssl_ctx = ssl_ctx.build_ctx(config)
 
@@ -166,6 +167,10 @@ class Link:
     async def send(self, msg: Message) -> None:
         if self.writer.is_closing():
             return
+
+        if self.established:
+            self.manager.lc += 1
+            msg = replace(msg, tags={"lc": str(self.manager.lc)})
 
         line = msg.format()
         data = (line + "\r\n").encode("utf-8")
@@ -300,10 +305,10 @@ class Link:
             await self.reject(err_str)
             return False
 
-        self.established = True
-
         if not self.dialer:
             await self.introduction()
+
+        self.established = True
 
         log.info(
             "Link established with %s",
@@ -500,6 +505,18 @@ class Link:
                 msg = await self.read_msg()
                 if msg is None:
                     break
+
+                try:
+                    lc = msg.tags.get("lc")
+                    counter = int(lc)
+                    self.manager.lc = max(self.manager.lc, counter) + 1
+                except ValueError, TypeError:
+                    log.warning(
+                        "%s sent %s with invalid/missing Lamport Counter %s",
+                        self.label,
+                        msg.command,
+                        lc,
+                    )
 
                 handler = self.handlers.get(msg.command)
                 if handler is None:

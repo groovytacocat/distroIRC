@@ -6,6 +6,7 @@ class Message:
     prefix: str | None
     command: str
     params: list[str]
+    tags: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def parse(cls, line: str) -> Message | None:
@@ -13,6 +14,13 @@ class Message:
 
         if not line:
             return None
+
+        tags = {}
+        if line.startswith("@"):
+            tag_str, _, line = line.partition(" ")
+            for tag in tag_str[1:].split(";"):
+                key, _, value = tag.partition("=")
+                tags[key] = value
 
         if line.startswith(":"):
             prefix, _, rest = line.partition(" ")
@@ -32,10 +40,13 @@ class Message:
         if separator:
             params.append(trailing)
 
-        return cls(prefix, command, params)
+        return cls(prefix, command, params, tags)
 
     def format(self) -> str:
         parts = []
+        if self.tags:
+            parts.append(f"@{";".join([f"{k}={v}" for k, v in self.tags.items()])}")
+
         if self.prefix:
             parts.append(":" + self.prefix)
 
