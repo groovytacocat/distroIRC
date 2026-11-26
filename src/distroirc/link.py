@@ -244,7 +244,7 @@ class Link:
             if not raw:
                 return
 
-            self.last_seen = time.monotonic()
+            self.last_heard = time.monotonic()
 
             decode: str = raw.decode("utf-8", errors="replace").strip("\r\n")
 
