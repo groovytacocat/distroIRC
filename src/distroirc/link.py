@@ -183,7 +183,7 @@ class Link:
                     log.warning(
                         "%s has not been heard from in %ds", self.label, elapsed
                     )
-                    self.writer.close()
+                    self.writer.transport.abort()
                     return
 
                 ping_msg = Message(self.state.server_sid, "PING", [str(time.time())])
@@ -577,10 +577,14 @@ class Link:
 
     async def run(self) -> None:
         try:
-            async with asyncio.timeout(TIMEOUT):
-                valid = await self.handshake()
-                if not valid:
-                    return
+            try:
+                async with asyncio.timeout(TIMEOUT):
+                    valid = await self.handshake()
+                    if not valid:
+                        return
+            except TimeoutError:
+                await self.reject("Handshake timeout")
+                return
 
             burst = []
 
@@ -626,9 +630,7 @@ class Link:
 
                 await handler(msg)
 
-        except TimeoutError:
-            await self.reject("Handshake timeout")
-        except ConnectionError as e:
+        except OSError as e:
             log.info("Peer %s had error %s", self.label, e)
         finally:
             if self._heartbeat is not None:
@@ -652,6 +654,6 @@ class Link:
             self.writer.close()
             try:
                 await self.writer.wait_closed()
-            except ConnectionError:
+            except OSError:
                 pass
             log.info("Link disconnected %s", self.label)

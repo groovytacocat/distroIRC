@@ -8,7 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
-scripts/
+scripts/*
+!scripts/gen_certs.sh
 tests/
 certs/
 captures/
