@@ -16,3 +16,4 @@ captures/
 docs/*
 !docs/link-protocol.md
 !docs/design-doc.md
+*.pptx
