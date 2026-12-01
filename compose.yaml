@@ -1,5 +1,5 @@
 x-common-env: &common-env
-  LOG_LEVEL: "INFO"
+  LOG_LEVEL: "DEBUG"
   LINK_PASSWORD: "secret"
   LINK_TLS: "1"
   HEARTBEAT_INTERVAL: "3.0"
