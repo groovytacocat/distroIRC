@@ -17,3 +17,4 @@ docs/*
 !docs/link-protocol.md
 !docs/design-doc.md
 *.pptx
+.DS_Store

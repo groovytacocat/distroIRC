@@ -40,6 +40,19 @@ View logs with `docker compose logs -f` if in headless mode (`-d`)
 **3. Check that the servers linked.** Within a few seconds every server should
 log `Link established` with both of its peers:
 
+```sh
+docker compose logs | grep "Link established"
+```
+
+You should see six lines, two per server, for example:
+
+```
+irc0-1  | [irc0] 18:41:08 INFO Link established with irc1
+irc0-1  | [irc0] 18:41:08 INFO Link established with irc2
+```
+
+If there are fewer, wait a few seconds and run it again; a server retries
+unreachable peers every 1 to 8 seconds.
 
 **4. Connect a client to any server.**
 
@@ -101,7 +114,23 @@ on all three servers.
 ### Watch the link traffic
 
 `compose.yaml` sets `LOG_LEVEL` for all servers. At `DEBUG`, every link line is
-logged on send and receive, including its Lamport tag (`@lc=…`):
+logged on send and receive, including its Lamport tag (`@lc=…`). Heartbeat `PING`s are logged too, so
+filter for the messages you care about, for example channel and private
+messages:
+
+```sh
+docker compose logs -f | grep PRIVMSG
+```
+
+A message sent to `#test` by a user on irc0 shows up like this:
+
+```
+irc0-1  | [irc0] 18:41:29 DEBUG -> irc1: @lc=109 :0AA5201a3 PRIVMSG #test hello
+irc1-1  | [irc1] 18:41:29 DEBUG Message received label: irc0 Decode: @lc=109 :0AA5201a3 PRIVMSG #test hello
+```
+
+`->` is a line being sent and `Message received` is a line arriving. The
+`0AA5201a3` prefix is the sender's user ID.
 
 Use `INFO` for quieter logs (connections, links, netsplits, collisions).
 
